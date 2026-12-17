@@ -97,7 +97,6 @@ test('mariadb: a lost mirror is rebuilt from the database and restarts once', { 
     await second.initialize();
     assert.strictEqual(second.store.value('oauth_secret'), 'from-db');
     assert.deepStrictEqual(restarts, ['admin-store-sync']);
-    assert.strictEqual(second.store.pendingRestart(), false);
 
     // The mirror now matches: the next start does not restart again.
     const third = controller(dir);

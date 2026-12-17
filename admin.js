@@ -157,8 +157,13 @@ class AdminStore {
       this.values[row.name] = SECRET_FIELDS.has(row.name) ? encrypted(row.value, this.key) : row.value;
       this.updated[row.name] = row.updated_at;
     }
+    if (same) {
+      // Nothing to apply: keep the mirror's own last change.
+      await this.save(this.lastChange);
+      return;
+    }
     await this.save(lastChange || this.lastChange || null);
-    if (!same) {
+    {
       // config.js already read the stale mirror: restart once to apply.
       console.warn('el espejo local no coincidía con MariaDB; se reinicia para aplicar la configuración');
       kit.scheduleRestart('admin-store-sync');
@@ -204,7 +209,8 @@ class AdminStore {
   }
 
   pendingRestart() {
-    return Boolean(this.lastChange && this.lastChange > kit.BOOT_TIME);
+    if (!this.lastChange) return false;
+    return Date.parse(this.lastChange) > Date.parse(kit.BOOT_TIME);
   }
 }
 
