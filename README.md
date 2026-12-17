@@ -87,6 +87,21 @@ Permisos delegados principales:
 La configuración de producción se almacena fuera del repositorio mediante MCP
 Admin. No se deben commitear credenciales, tokens, claves OAuth ni archivos `.env`.
 
+Los cambios hechos desde MCP Admin se guardan en `OUTLOOK_DATA_DIR`
+(`admin-config.json`, cifrado). Si se define `ADMIN_KIT_DB_HOST`, la fuente pasa
+a ser una base MariaDB propia del servicio y el archivo local queda como espejo:
+
+| Variable | Uso |
+|---|---|
+| `ADMIN_KIT_DB_HOST`, `ADMIN_KIT_DB_PORT`, `ADMIN_KIT_DB_NAME`, `ADMIN_KIT_DB_USER` | Conexión |
+| `ADMIN_KIT_DB_PASSWORD` | Contraseña del usuario |
+| `ADMIN_KIT_DB_CA` | CA del servidor (PEM o ruta). TLS es obligatorio |
+| `ADMIN_KIT_KEK` | Clave de 32 bytes en base64url que cifra la clave de datos; `nueva,antigua` para rotar |
+
+Cada una acepta `NOMBRE_FILE` para leer el valor desde un archivo. Cada valor se
+cifra con AES-256-GCM. Con la base caída al arrancar se usa el espejo y los
+cambios fallan; una KEK, credencial o CA incorrecta detiene el arranque.
+
 ## Tools
 
 La lista completa de tools, parámetros, scopes y efectos está en
@@ -129,7 +144,9 @@ pnpm run inspect
 
 `pnpm test` ejecuta la suite de regresión (validación de URLs Graph, rutas
 OneDrive, paginación/reintentos, scopes, operaciones destructivas y monitor
-asíncrono). Antes de desplegar, además se comprueba que `index.js` y `server.js`
+asíncrono). `tests/admin-db.test.js` prueba el almacén MariaDB y solo corre con
+una base desechable en `ADMIN_KIT_TEST_DB_HOST`, `_PORT`, `_NAME`, `_USER`,
+`_PASSWORD` y `_CA` (PEM). Antes de desplegar, además se comprueba que `index.js` y `server.js`
 cargan y que el endpoint HTTP `/health` responde.
 
 ## Agradecimientos

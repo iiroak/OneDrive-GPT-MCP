@@ -84,9 +84,17 @@ function decrypted(value, key) {
   ]).toString('utf8');
 }
 
+function kindOf(field) {
+  return SECRET_FIELDS.has(field) ? 'secret' : 'setting';
+}
+
 class AdminStore {
-  constructor(config) {
+  // With ADMIN_KIT_DB_* set, MariaDB is the source of truth and
+  // admin-config.json is the local encrypted mirror that config.js reads at
+  // start. If MariaDB is down at start the mirror is used and writes fail.
+  constructor(config, { db = null } = {}) {
     this.config = config;
+    this.db = db;
     this.file = path.join(config.DATA_DIR, 'admin-config.json');
     this.keyFile = path.join(config.DATA_DIR, 'admin-config.key');
     this.values = {};
@@ -121,11 +129,45 @@ class AdminStore {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
+    if (this.db) await this.syncFromDb();
   }
 
-  async save() {
+  async syncFromDb() {
+    let rows;
+    let lastChange;
+    try {
+      await this.db.init();
+      const local = Object.keys(this.values).map(name => ({ kind: kindOf(name), name, value: this.value(name) }));
+      if (await this.db.importOnce(local)) console.info(`configuración local importada a MariaDB: ${local.length} valores`);
+      rows = await this.db.all();
+      lastChange = await this.db.meta('last_change');
+    } catch (error) {
+      if (error instanceof kit.StoreUnavailable) {
+        console.warn(`MariaDB no disponible al arrancar; se usa el espejo local: ${error.message}`);
+        return;
+      }
+      throw error;
+    }
+    const wanted = Object.fromEntries(rows.map(row => [row.name, row.value]));
+    const current = Object.fromEntries(Object.keys(this.values).map(name => [name, this.value(name)]));
+    const same = JSON.stringify(Object.entries(wanted).sort()) === JSON.stringify(Object.entries(current).sort());
+    this.values = {};
+    this.updated = {};
+    for (const row of rows) {
+      this.values[row.name] = SECRET_FIELDS.has(row.name) ? encrypted(row.value, this.key) : row.value;
+      this.updated[row.name] = row.updated_at;
+    }
+    await this.save(lastChange || this.lastChange || null);
+    if (!same) {
+      // config.js already read the stale mirror: restart once to apply.
+      console.warn('el espejo local no coincidía con MariaDB; se reinicia para aplicar la configuración');
+      kit.scheduleRestart('admin-store-sync');
+    }
+  }
+
+  async save(lastChange = new Date().toISOString()) {
     const temporary = `${this.file}.tmp`;
-    this.lastChange = new Date().toISOString();
+    this.lastChange = lastChange;
     await fs.writeFile(temporary, JSON.stringify({ values: this.values, updated: this.updated, deleted: this.deleted, last_change: this.lastChange }, null, 2), { mode: 0o600 });
     await fs.rename(temporary, this.file);
   }
@@ -145,6 +187,7 @@ class AdminStore {
   }
 
   async set(field, value) {
+    if (this.db) await this.db.put(kindOf(field), field, value);
     this.values[field] = SECRET_FIELDS.has(field) ? encrypted(value, this.key) : value;
     this.updated[field] = new Date().toISOString();
     delete this.deleted[field];
@@ -153,6 +196,7 @@ class AdminStore {
 
   async delete(field) {
     // Remove the override: the service falls back to its environment value.
+    if (this.db) await this.db.remove(kindOf(field), field);
     delete this.values[field];
     delete this.updated[field];
     delete this.deleted[field];
@@ -165,7 +209,9 @@ class AdminStore {
 }
 
 function createAdminController(config, options = {}) {
-  const store = options.store || new AdminStore(config);
+  const store = options.store || new AdminStore(config, {
+    db: options.db !== undefined ? options.db : (kit.dbConfigured() ? new kit.ConfigDb('outlook') : null)
+  });
   const prefix = options.prefix || ADMIN_PREFIX;
   const expectedToken = () => process.env.MCP_ADMIN_OUTLOOK_TOKEN || '';
   const authorized = req => {
