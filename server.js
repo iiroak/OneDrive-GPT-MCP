@@ -6,6 +6,7 @@ const { createMcpServer } = require('./index');
 const { McpOAuth, SUPPORTED_SCOPES } = require('./auth/mcp-oauth');
 const MicrosoftOAuth = require('./auth/microsoft-oauth');
 const { createAdminController } = require('./admin');
+const adminKit = require('./admin-kit');
 const { ensureAuthenticated } = require('./auth');
 const { callGraphAPIDownload } = require('./utils/graph-api');
 const downloadCapabilities = require('./onedrive/capability');
@@ -113,6 +114,13 @@ function createApp() {
       }
     });
   }
+  // Malformed JSON bodies on admin routes answer JSON, not Express' HTML page.
+  app.use((error, req, res, next) => {
+    if (req.path.includes('/internal-admin/') && error && error.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'JSON inválido' });
+    }
+    return next(error);
+  });
 
   app.get(pathFor('/health'), (_req, res) => res.json({ status: 'ok', service: config.SERVER_NAME, version: config.SERVER_VERSION }));
 
@@ -301,6 +309,8 @@ function startHttp() {
 }
 
 if (require.main === module) startHttp();
+
+adminKit.installLogging(config.DATA_DIR, 'outlook-mcp');
 
 admin.ready = admin.initialize().catch(error => {
   console.error(`Unable to initialize admin store: ${error.message}`);

@@ -18,6 +18,8 @@ function loadAdminOverrides() {
     const key = fs.readFileSync(path.join(dataDir, 'admin-config.key'));
     const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'admin-config.json'), 'utf8'));
     const values = { ...(stored.values || {}) };
+    // Legacy deletions stored an empty override; ignore them so env applies.
+    for (const field of Object.keys(stored.deleted || {})) delete values[field];
   for (const field of ['ms_client_secret', 'mcp_token', 'oauth_secret', 'transcription_delivery_token']) {
       if (!values[field]) continue;
       const payload = JSON.parse(values[field]);
@@ -39,7 +41,8 @@ const adminOverrides = loadAdminOverrides();
 const override = (name, fallback) => Object.prototype.hasOwnProperty.call(adminOverrides, name)
   ? adminOverrides[name]
   : fallback;
-const httpPort = Number.parseInt(adminOverrides.http_port || process.env.OUTLOOK_HTTP_PORT || '8767', 10);
+// The listener is owned by the deployment, never by panel overrides.
+const httpPort = Number.parseInt(process.env.OUTLOOK_HTTP_PORT || '8767', 10);
 const publicBaseUrl = (process.env.OUTLOOK_PUBLIC_BASE_URL || `http://127.0.0.1:${httpPort}/outlook`).replace(/\/+$/, '');
 const publicHostname = (() => {
   try {
@@ -75,7 +78,7 @@ module.exports = {
 
   // ChatGPT remote MCP transport and OAuth resource configuration
   DATA_DIR: dataDir,
-  HTTP_HOST: override('http_host', process.env.OUTLOOK_HTTP_HOST || '127.0.0.1'),
+  HTTP_HOST: process.env.OUTLOOK_HTTP_HOST || '127.0.0.1',
   HTTP_PORT: httpPort,
   PUBLIC_BASE_URL: publicBaseUrl,
   MCP_RESOURCE_URL: `${publicBaseUrl}/mcp`,

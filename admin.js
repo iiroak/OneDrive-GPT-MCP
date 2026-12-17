@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs').promises;
 const path = require('path');
+const kit = require('./admin-kit');
 
 const ADMIN_PREFIX = '/internal-admin/v1';
 const SECRET_FIELDS = new Set([
@@ -11,8 +12,7 @@ const SECRET_FIELDS = new Set([
 ]);
 const CONFIG_FIELDS = {
   microsoft: new Set(['ms_client_id', 'ms_client_secret', 'ms_tenant_id', 'ms_scopes']),
-  security: new Set(['mcp_token', 'oauth_secret', 'transcription_delivery_token']),
-  runtime: new Set(['http_host', 'http_port'])
+  security: new Set(['mcp_token', 'oauth_secret', 'transcription_delivery_token'])
 };
 
 function manifest(config) {
@@ -53,18 +53,6 @@ function manifest(config) {
           }
         }
       },
-      {
-        id: 'runtime',
-        title: 'Endpoint remoto',
-        description: 'URL pública y listener local del transporte MCP.',
-        schema: {
-          type: 'object',
-          properties: {
-            http_host: { type: 'string', title: 'Host local', minLength: 1 },
-            http_port: { type: 'string', title: 'Puerto local', minLength: 1 }
-          }
-        }
-      }
     ],
     actions: [
       { id: 'validate', title: 'Validar configuración', description: 'Comprueba que la configuración requerida está presente.' },
@@ -104,6 +92,7 @@ class AdminStore {
     this.values = {};
     this.updated = {};
     this.deleted = {};
+    this.lastChange = null;
     this.key = null;
   }
 
@@ -121,6 +110,14 @@ class AdminStore {
       this.values = stored.values || {};
       this.updated = stored.updated || {};
       this.deleted = stored.deleted || {};
+      this.lastChange = stored.last_change || null;
+      // Legacy deletions stored an empty override; drop them so the
+      // environment value applies again.
+      for (const field of Object.keys(this.deleted)) {
+        delete this.values[field];
+        delete this.updated[field];
+      }
+      this.deleted = {};
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
@@ -128,7 +125,8 @@ class AdminStore {
 
   async save() {
     const temporary = `${this.file}.tmp`;
-    await fs.writeFile(temporary, JSON.stringify({ values: this.values, updated: this.updated, deleted: this.deleted }, null, 2), { mode: 0o600 });
+    this.lastChange = new Date().toISOString();
+    await fs.writeFile(temporary, JSON.stringify({ values: this.values, updated: this.updated, deleted: this.deleted, last_change: this.lastChange }, null, 2), { mode: 0o600 });
     await fs.rename(temporary, this.file);
   }
 
@@ -154,10 +152,15 @@ class AdminStore {
   }
 
   async delete(field) {
-    this.values[field] = SECRET_FIELDS.has(field) ? encrypted('', this.key) : '';
-    this.updated[field] = new Date().toISOString();
-    this.deleted[field] = true;
+    // Remove the override: the service falls back to its environment value.
+    delete this.values[field];
+    delete this.updated[field];
+    delete this.deleted[field];
     await this.save();
+  }
+
+  pendingRestart() {
+    return Boolean(this.lastChange && this.lastChange > kit.BOOT_TIME);
   }
 }
 
@@ -180,7 +183,8 @@ function createAdminController(config, options = {}) {
 
   function secretStatus(name, fallback) {
     const stored = store.status(name);
-    return { configured: stored.configured || Boolean(fallback), updated_at: stored.updated_at };
+    if (stored.configured) return { ...stored, source: 'store' };
+    return { configured: Boolean(fallback), updated_at: null, source: fallback ? 'env' : null };
   }
 
   async function configResponse() {
@@ -199,10 +203,6 @@ function createAdminController(config, options = {}) {
           mcp_token: value('mcp_token', config.MCP_BOOTSTRAP_TOKEN),
           oauth_secret: value('oauth_secret', config.MCP_OAUTH_SECRET),
           transcription_delivery_token: value('transcription_delivery_token', config.TRANSCRIPTION_DELIVERY_TOKEN)
-        },
-        runtime: {
-          http_host: value('http_host', config.HTTP_HOST),
-          http_port: value('http_port', String(config.HTTP_PORT))
         }
       }
     };
@@ -222,6 +222,7 @@ function createAdminController(config, options = {}) {
       state: ready ? 'healthy' : 'unconfigured',
       liveness: 'ok',
       readiness: ready ? 'ready' : 'not_ready',
+      pending_restart: store.pendingRestart(),
       sources: { microsoft_configured: Boolean(clientId && clientSecret), security_configured: Boolean(mcpToken && oauthSecret) },
       message: ready ? 'Configuración local cargada.' : 'Faltan credenciales de Microsoft o seguridad MCP.'
     };
@@ -234,18 +235,18 @@ function createAdminController(config, options = {}) {
       if ((field === 'mcp_token' || field === 'oauth_secret') && value.length < 32) throw new Error('los secretos MCP deben tener al menos 32 caracteres');
       await store.set(field, value);
     }
-    return { state: 'stored', requires_restart: true };
+    return { state: 'stored', requires_restart: true, pending_restart: true };
   }
 
   async function remove(section, field) {
     if (!CONFIG_FIELDS[section] || !CONFIG_FIELDS[section].has(field)) throw new Error('campo no encontrado');
     await store.delete(field);
-    return { state: 'deleted', requires_restart: true };
+    return { state: 'deleted', requires_restart: true, pending_restart: true };
   }
 
   async function action(name) {
     if (name === 'validate') return status();
-    if (name === 'restart') return { state: 'accepted', requires_restart: true, message: 'El broker del panel aplicará el reinicio.' };
+    if (name === 'restart') return kit.scheduleRestart('panel');
     if (name === 'rotate-oauth') {
       await store.set('oauth_secret', crypto.randomBytes(48).toString('base64url'));
       return { state: 'rotated', requires_restart: true, invalidates_oauth_clients: true };
@@ -262,10 +263,20 @@ function createAdminController(config, options = {}) {
       { method: 'get', path: `${prefix}/manifest`, handler: async (req, res) => guard(req, res) && res.json(manifest(config)) },
       { method: 'get', path: `${prefix}/status`, handler: async (req, res) => guard(req, res) && res.json(status()) },
       { method: 'get', path: `${prefix}/config`, handler: async (req, res) => guard(req, res) && res.json(await configResponse()) },
+      {
+        method: 'get',
+        path: `${prefix}/config/:section`,
+        handler: async (req, res) => {
+          if (!guard(req, res)) return;
+          const { sections } = await configResponse();
+          if (!sections[req.params.section]) return res.status(404).json({ error: 'sección no encontrada' });
+          return res.json({ sections: { [req.params.section]: sections[req.params.section] } });
+        }
+      },
       { method: 'patch', path: `${prefix}/config/:section`, handler: async (req, res) => guard(req, res) && res.json(await update(req.params.section, req.body)) },
       { method: 'delete', path: `${prefix}/config/:section/:field`, handler: async (req, res) => guard(req, res) && res.json(await remove(req.params.section, req.params.field)) },
       { method: 'post', path: `${prefix}/actions/:action`, handler: async (req, res) => guard(req, res) && res.json(await action(req.params.action)) },
-      { method: 'get', path: `${prefix}/logs`, handler: async (req, res) => guard(req, res) && res.json({ lines: [], message: 'Los logs se consultan mediante systemd.' }) }
+      { method: 'get', path: `${prefix}/logs`, handler: async (req, res) => guard(req, res) && res.json(kit.readLogs(req.query.limit)) }
     ]
   };
 }
