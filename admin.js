@@ -47,9 +47,9 @@ function manifest(config) {
         schema: {
           type: 'object',
           properties: {
-            mcp_token: { type: 'string', title: 'Token bootstrap MCP', writeOnly: true, minLength: 32 },
-            oauth_secret: { type: 'string', title: 'Clave de firma OAuth', writeOnly: true, minLength: 32 },
-            transcription_delivery_token: { type: 'string', title: 'Token de entrega de transcripciones', writeOnly: true, minLength: 1 }
+            mcp_token: { type: 'string', title: 'Token bootstrap MCP', writeOnly: true, minLength: 32, 'x-rotate': { reveal: true, impact: 'Los clientes que ya autorizaron siguen funcionando mientras no cambie la firma OAuth; los clientes nuevos, y cualquiera que use el token directo, necesitarán el valor nuevo.' } },
+            oauth_secret: { type: 'string', title: 'Clave de firma OAuth', writeOnly: true, minLength: 32, 'x-rotate': { reveal: false, impact: 'Invalida todas las sesiones OAuth emitidas (tokens de acceso y de refresco): cada cliente MCP tendrá que volver a autorizar.' } },
+            transcription_delivery_token: { type: 'string', title: 'Token de entrega de transcripciones', writeOnly: true, minLength: 1, 'x-rotate': { reveal: true, impact: 'Quien entrega transcripciones debe usar el mismo valor: tras rotar, actualízalo allí o sus entregas se rechazarán con 401.' } }
           }
         }
       },
